@@ -13,7 +13,7 @@ window.PKRU_API_CONFIG = {
     baseUrl: 'https://gives-tears-primarily-bat.trycloudflare.com'  ,
     pollMs: 30000,          // ดึงค่าล่าสุดทุก 30 วินาที (เซนเซอร์ส่งทุก ~30 วินาทีอยู่แล้ว)
     timeoutMs: 15000,
-    staleMinutes: 10,       // ค่าที่เก่ากว่านี้ถือว่า "ไม่ได้อัปเดต"
+    staleMinutes: 15,       // ค่าที่เก่ากว่านี้ถือว่า "ไม่ได้อัปเดต" (เท่ากับช่วงเฉลี่ยของ /api/latest)
     // จับคู่ device_id ของ API → จุดบนแผนที่ของเว็บเรา
     devices: {
         'esp32-sci': 'node2',   // คณะวิทยาศาสตร์และเทคโนโลยี

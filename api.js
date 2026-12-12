@@ -2,8 +2,12 @@
 // ใช้ร่วมกันทั้ง index.html และ dashboard.html (โหลดหลัง config.js)
 //
 //   PKRU_API.enabled                 มี URL ให้ใช้หรือไม่
-//   PKRU_API.latest()                → [{ nodeId, time, pm25, pm1, pm10, temperature, humidity, lux }]
-//                                      (API ตอบ 404 = ไม่มีข้อมูลใน 10 นาที → คืน [] และ PKRU_API.lastLatestEmpty = true)
+//   PKRU_API.latest()                → [{ nodeId, time, pm25, pm1, pm10, temperature, humidity, lux, windowMinutes, samples }]
+//                                      ค่าเฉลี่ย 15 นาทีล่าสุดต่ออาคาร (นิยามเดียวกับ Discord / Grafana ตั้งแต่ 12 ธ.ค. 2569)
+//                                      time = เวลาที่บอร์ดส่งข้อมูลครั้งล่าสุด
+//                                      (API ตอบ 404 = ไม่มีข้อมูลใน 15 นาที → คืน [] และ PKRU_API.lastLatestEmpty = true)
+//   PKRU_API.forecast(opts)          → { horizonHours, devices: [{ nodeId, generatedAt, trainHours, hourly: [...], daily: [...] }] }
+//                                      ผลพยากรณ์ Prophet 5 วันจากเซิร์ฟเวอร์ (รันทุกชั่วโมง) — 404 = ยังไม่มีผล → คืน null
 //   PKRU_API.history(hours, opts)    → { resolution, rows: [{ nodeId, t, pm25, ... }] }
 //   PKRU_API.buildings()             → [{ nodeId, lat, lon, ... }]
 //
@@ -128,6 +132,40 @@
             temperature: num(row.temperature),
             humidity: num(row.humidity),
             lux: num(row.lux),
+            windowMinutes: num(row.window_minutes),
+            samples: num(row.samples),
+        };
+    }
+
+    // ผลพยากรณ์ของแต่ละอาคาร (/api/forecast) → ชื่อ field แบบเดียวกับส่วนอื่นของเว็บ
+    function normalizeForecast(dev) {
+        const hourly = (dev.hourly || []).map(h => {
+            const time = parseTime(h.time);
+            return {
+                t: time ? time.getTime() : null,
+                pm25: num(h.pm2_5), pm25Lo: num(h.pm2_5_lower), pm25Hi: num(h.pm2_5_upper),
+                temperature: num(h.temperature), temperatureLo: num(h.temperature_lower), temperatureHi: num(h.temperature_upper),
+                humidity: num(h.humidity), humidityLo: num(h.humidity_lower), humidityHi: num(h.humidity_upper),
+            };
+        }).filter(h => h.t !== null).sort((a, b) => a.t - b.t);
+        const daily = (dev.daily || []).map(d => ({
+            date: String(d.date || ''),               // วันที่ตามเวลาไทย เช่น 2026-12-13
+            hours: num(d.hours),
+            pm25Mean: num(d.pm2_5_mean), pm25Max: num(d.pm2_5_max), pm25Level: d.pm2_5_level || '',
+            temperatureMin: num(d.temperature_min), temperatureMax: num(d.temperature_max),
+            humidityMean: num(d.humidity_mean),
+        })).filter(d => d.date);
+        const generated = parseTime(dev.generated_at);
+        return {
+            deviceId: dev.device_id,
+            nodeId: nodeIdFor(dev.device_id),
+            location: dev.location || '',
+            locationTh: dev.location_th || '',
+            model: dev.model || '',
+            generatedAt: generated ? generated.getTime() : null,
+            trainHours: num(dev.train_hours),
+            hourly,
+            daily,
         };
     }
 
@@ -161,7 +199,7 @@
             }));
         },
 
-        // ค่าล่าสุดของทุกจุด — 404 (ไม่มีข้อมูลใน 10 นาที) คืน [] ไม่ถือเป็น error
+        // ค่าเฉลี่ย 15 นาทีล่าสุดของทุกจุด — 404 (ไม่มีข้อมูลใน 15 นาที) คืน [] ไม่ถือเป็น error
         async latest(opts = {}) {
             try {
                 const list = await request('/api/latest', { device_id: opts.deviceId, fields: toApiFields(opts.fields) });
@@ -171,6 +209,20 @@
                 if (err.kind === 'nodata') { api.lastLatestEmpty = true; return []; }
                 throw err;
             }
+        },
+
+        // ผลพยากรณ์ 5 วัน (Prophet บนเซิร์ฟเวอร์) — 404 = ยังไม่มีผลพยากรณ์ (ข้อมูลจริงไม่ถึง 48 ชม.) → คืน null
+        async forecast(opts = {}) {
+            const hours = opts.hours ? Math.max(1, Math.min(120, Math.round(opts.hours))) : undefined;
+            let body;
+            try {
+                body = await request('/api/forecast', { hours, device_id: opts.deviceId }, Math.max(CFG.timeoutMs, 30000));
+            } catch (err) {
+                if (err.kind === 'nodata') return null;
+                throw err;
+            }
+            const devices = (Array.isArray(body?.devices) ? body.devices : []).map(normalizeForecast).filter(d => d.nodeId);
+            return { horizonHours: num(body?.horizon_hours), devices };
         },
 
         // ข้อมูลย้อนหลัง (hours > 48 ระบบของเพื่อนจะส่งเป็นค่าเฉลี่ยรายชั่วโมง)

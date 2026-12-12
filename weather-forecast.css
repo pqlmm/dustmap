@@ -307,3 +307,7 @@
 @media (prefers-reduced-motion: reduce) {
     .fc-tab, .fc-dot { transition: none; }
 }
+
+/* เลือกจุดตรวจวัดของส่วนพยากรณ์ (เฉลี่ยทุกจุด / รายอาคาร) */
+.fc-stations { flex-wrap: wrap; margin: 0 0 12px; }
+.fc-stations button { white-space: nowrap; }

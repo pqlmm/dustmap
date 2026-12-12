@@ -538,7 +538,8 @@ function updateDetailPanel(node) {
     // Last update
     if (node.data.lastUpdate) {
         const time = node.data.lastUpdate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        dom.detailUpdate.textContent = `อัปเดตล่าสุด: ${time}`;
+        // /api/latest = ค่าเฉลี่ย 15 นาที · lastUpdate = เวลาที่บอร์ดส่งข้อมูลครั้งล่าสุด
+        dom.detailUpdate.textContent = API.enabled && state.realMode ? `ค่าเฉลี่ย 15 นาที · ส่งล่าสุด ${time}` : `อัปเดตล่าสุด: ${time}`;
     } else {
         dom.detailUpdate.textContent = 'รอข้อมูล...';
     }
@@ -926,7 +927,7 @@ function initCompareSources() {
 // ===== Global Timestamp =====
 // สถานะการเชื่อมต่อแสดงที่บรรทัดเวลาในแถบข้าง (แทนกล่องแจ้งเตือน)
 //   online     ได้ข้อมูลล่าสุดแล้ว
-//   nodata     API ทำงาน แต่เซนเซอร์ไม่ได้ส่งข้อมูลใน 10 นาทีที่ผ่านมา (API ตอบ 404)
+//   nodata     API ทำงาน แต่เซนเซอร์ไม่ได้ส่งข้อมูลใน 15 นาทีที่ผ่านมา (API ตอบ 404)
 //   error      เชื่อมต่อ API/MQTT ไม่ได้
 //   connecting กำลังเชื่อมต่อ
 function formatClock(date) {
@@ -963,7 +964,7 @@ function setConnectionStatus(status) {
     } else if (status === 'offline' || status === 'error') {
         dom.globalTimestampText.textContent = last ? `ขาดการเชื่อมต่อ · ข้อมูลล่าสุด ${last}` : 'เชื่อมต่อเซนเซอร์ไม่ได้ — กำลังลองใหม่';
     } else if (status === 'nodata') {
-        dom.globalTimestampText.textContent = last ? `เซนเซอร์ไม่ได้ส่งข้อมูล · ข้อมูลล่าสุด ${last}` : 'เซนเซอร์ไม่ได้ส่งข้อมูลใน 10 นาทีที่ผ่านมา';
+        dom.globalTimestampText.textContent = last ? `เซนเซอร์ไม่ได้ส่งข้อมูล · ข้อมูลล่าสุด ${last}` : 'เซนเซอร์ไม่ได้ส่งข้อมูลใน 15 นาทีที่ผ่านมา';
     } else if (status === 'online' && !last) {
         dom.globalTimestampText.textContent = 'เชื่อมต่อแล้ว · รอข้อมูลจากเซนเซอร์';
     } else if (status === 'online') {
@@ -981,7 +982,7 @@ function updateGlobalTimestamp(at) {
     if (dom.globalTimestampText) {
         dom.globalTimestampText.textContent = simulationInterval
             ? `ข้อมูลจำลอง · ${timeStr}${simulationNote()}`
-            : `${dateStr} ${timeStr}`;
+            : (API.enabled ? `เฉลี่ย 15 นาที · ${dateStr} ${timeStr}` : `${dateStr} ${timeStr}`);
     }
     if (dom.globalTimestampDot && (simulationInterval || state.connectionStatus === 'online' || !API.enabled)) {
         dom.globalTimestampDot.classList.add('active');
@@ -1007,7 +1008,7 @@ function applyApiReading(r) {
     onNodeDataUpdate(node.id);
 }
 
-// จุดที่ไม่มีค่าใหม่เกิน 10 นาที → แสดง "ไม่มีข้อมูล" แทนค่าเก่า
+// จุดที่ไม่มีค่าใหม่เกิน staleMinutes (config.js) → แสดง "ไม่มีข้อมูล" แทนค่าเก่า
 function clearStaleNodes(freshIds) {
     const now = Date.now();
     SENSOR_NODES.forEach(node => {
@@ -1031,7 +1032,7 @@ async function pollApi() {
         apiState.lastOk = Date.now();
         apiState.lastError = null;
         if (!rows.length) {
-            // API ตอบ 404: เซิร์ฟเวอร์ทำงาน แต่ไม่มีค่าจากเซนเซอร์ใน 10 นาทีที่ผ่านมา
+            // API ตอบ 404: เซิร์ฟเวอร์ทำงาน แต่ไม่มีค่าจากเซนเซอร์ใน 15 นาทีที่ผ่านมา
             if (state.realMode) clearStaleNodes(new Set());
             setConnectionStatus('nodata');
             return;

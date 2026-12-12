@@ -1,84 +1,80 @@
 // ===== PKRU Air Quality — พยากรณ์อากาศและฝุ่น PM2.5 หน้าแรก =====
-// ข้อมูล: เซนเซอร์ มรภ. อย่างเดียว (Aerolink API → InfluxDB) — ไม่ใช้แหล่งข้อมูลภายนอก
-//   - ค่าล่าสุด (/api/latest): PM2.5, PM10, PM1.0, อุณหภูมิ, ความชื้น, ความสว่าง
-//   - ย้อนหลัง 14 วัน (/api/history): ใช้พยากรณ์ PM2.5 / อุณหภูมิ / ความชื้น ด้วย pm25-forecast.js
-//     (รูปแบบรายชั่วโมงของวันจากข้อมูลจริง + ค่าที่ต่างจากปกติตอนนี้ ค่อยๆ จางลงตามเวลา)
+// ข้อมูลทั้งหมดจากเซิร์ฟเวอร์ Aerolink (ชุดเดียวกับ Discord และ Grafana) — เว็บไม่คำนวณพยากรณ์เอง
+//   - ค่าปัจจุบัน (/api/latest): ค่าเฉลี่ย 15 นาทีล่าสุดต่ออาคาร (PM2.5, PM10, PM1.0, อุณหภูมิ, ความชื้น, ความสว่าง)
+//   - พยากรณ์ (/api/forecast): โมเดล Prophet ล่วงหน้า 5 วัน (PM2.5, อุณหภูมิ, ความชื้น) รันใหม่ทุกชั่วโมง
+//       hourly = รายชั่วโมง + ช่วงความเชื่อมั่น 80% (แถบจาง) · daily = สรุปรายวันตามเวลาไทย
+//   - "เฉลี่ยทุกจุด" = ค่าเฉลี่ยของทุกอาคารในชั่วโมงเดียวกัน · เลือกอาคารเดียวได้ (ตรงกับตัวเลขรายอาคารใน Discord)
 // ✏️ ปรับค่าได้ที่ FORECAST_CONFIG ด้านล่าง
-// ลบส่วนนี้ออก: ลบ <section class="forecast-section"> และบรรทัดที่โหลด weather-forecast.css, pm25-forecast.js, weather-forecast.js ใน index.html
+// ลบส่วนนี้ออก: ลบ <section class="forecast-section"> และบรรทัดที่โหลด weather-forecast.css, weather-forecast.js ใน index.html
 (function () {
     'use strict';
 
     const FORECAST_CONFIG = {
         days: 5,                  // จำนวนวันในแท็บ
         slots: 9,                 // จำนวนช่องรายชั่วโมงที่แสดง
-        historyDays: 14,          // ดึงข้อมูลเซนเซอร์ย้อนหลังกี่วันมาใช้พยากรณ์ (ต้องมีอย่างน้อย 2 วันจึงจะพยากรณ์ได้)
-        refreshMinutes: 30,       // ดึงข้อมูลย้อนหลังใหม่ทุกกี่นาที
-        latestSeconds: 60,        // ดึงค่าล่าสุดจากเซนเซอร์ทุกกี่วินาที
-        historyCacheKey: 'pkru_sensor_history_v2',
-        nodes: 3,                 // จำนวนจุดตรวจวัดทั้งหมด (ใช้แสดง "ออนไลน์ x/3")
+        forecastMinutes: 15,      // ดึงผลพยากรณ์ใหม่ทุกกี่นาที (เซิร์ฟเวอร์คำนวณใหม่ทุกชั่วโมง)
+        latestSeconds: 60,        // ดึงค่าเฉลี่ย 15 นาทีใหม่ทุกกี่วินาที
     };
-    const FIELDS = ['pm25', 'temperature', 'humidity'];
 
     const root = document.getElementById('pkruForecast');
     if (!root) return;
     const API = window.PKRU_API || { enabled: false };
-    const MODEL = window.PKRU_PM_FORECAST || null;
     const HOUR = 3600e3;
+    const ALL = 'all';
+    const NODE_COUNT = Math.max(1, Object.keys((API.config && API.config.devices) || {}).length || 3);
 
-    // ล้างแคชเก่าที่มาจาก Open-Meteo / รูปแบบเดิม
-    try { ['pkru_forecast_v2', 'pkru_forecast_v1', 'pkru_pm_history_v1'].forEach(k => localStorage.removeItem(k)); } catch { /* ignore */ }
+    // ล้างแคชของวิธีพยากรณ์แบบเดิม (คำนวณในเบราว์เซอร์จาก /api/history)
+    try { ['pkru_sensor_history_v2', 'pkru_forecast_v2', 'pkru_forecast_v1', 'pkru_pm_history_v1'].forEach(k => localStorage.removeItem(k)); } catch { /* ignore */ }
 
     // ---------- ภาษา ----------
     const lang = () => (window.PKRU_LANG === 'en' ? 'en' : 'th');
     const TXT = {
         th: {
             badge: 'พยากรณ์อากาศและฝุ่น', title: 'คุณภาพอากาศรอบมหาวิทยาลัย',
-            sub: 'ค่าจริงจากเซนเซอร์ มรภ.ภูเก็ต พร้อมพยากรณ์ PM2.5 อุณหภูมิ และความชื้นล่วงหน้า 5 วัน จากข้อมูลย้อนหลังของเซนเซอร์เอง',
-            today: 'วันนี้', hourly: 'พยากรณ์รายชั่วโมง', hourlyDay: 'พยากรณ์ทั้งวัน',
+            sub: 'ค่าเฉลี่ย 15 นาทีจากเครื่องวัดของ มรภ.ภูเก็ต พร้อมพยากรณ์ PM2.5 อุณหภูมิ และความชื้นล่วงหน้า 5 วัน',
+            today: 'วันนี้', hourly: 'พยากรณ์รายชั่วโมง', hourlyDay: 'พยากรณ์ทั้งวัน', station: 'จุดตรวจวัด', allStations: 'เฉลี่ยทุกจุด',
             feels: 'รู้สึกเหมือน', humidity: 'ความชื้น', humAvg: 'ความชื้นเฉลี่ย', temp: 'อุณหภูมิ', tempRange: 'อุณหภูมิ สูง/ต่ำ',
             pm10: 'PM10', pm1: 'PM1.0', lux: 'ความสว่าง', online: 'ออนไลน์', updated: 'อัปเดต',
             heatMax: 'รู้สึกร้อนสุด', pmMax: 'PM2.5 สูงสุด', pmMin: 'PM2.5 ต่ำสุด', over: 'เกินเกณฑ์ 37.5', hoursUnit: 'ชม.',
             avgDay: 'ค่าพยากรณ์เฉลี่ยทั้งวัน', peakAt: 'เวลา',
-            now: 'ตอนนี้', sensor: 'เซนเซอร์ มรภ.', noLive: 'ไม่มีข้อมูลสด', lastKnown: 'ข้อมูลล่าสุด', forecastChip: 'ค่าพยากรณ์',
+            now: 'ตอนนี้', sensor: 'เฉลี่ย 15 นาที', noLive: 'ไม่มีข้อมูล', forecastChip: 'ค่าพยากรณ์',
             modePm: 'PM2.5', modeTemp: 'อุณหภูมิ', band: 'แถบจาง = ช่วงที่ค่าน่าจะอยู่ (80%)', watch: 'เกณฑ์เฝ้าระวัง 37.5',
-            loading: 'กำลังดึงข้อมูลจากเซนเซอร์…',
-            apiOff: 'ยังไม่ได้ตั้งค่า API ของเซนเซอร์ (config.js) จึงยังพยากรณ์ไม่ได้',
-            error: 'เชื่อมต่อเซนเซอร์ไม่ได้ — ระบบจะลองใหม่อัตโนมัติ', retry: 'ลองอีกครั้ง',
-            noLiveText: 'ยังไม่ได้รับค่าล่าสุดจากเซนเซอร์',
-            measuredAt: tm => `วัดเมื่อ ${tm}`,
-            staleAt: tm => `วัดเมื่อ ${tm} · เซนเซอร์ยังไม่ส่งค่าใหม่`,
-            mLocal: d => `พยากรณ์จากรูปแบบรายชั่วโมงของข้อมูลเซนเซอร์ย้อนหลัง ${d} วัน (InfluxDB) — ยิ่งไกลจากตอนนี้ ค่าจะยิ่งเข้าใกล้ค่าปกติของช่วงเวลานั้น`,
-            mNeed: h => `ต้องมีข้อมูลเซนเซอร์ย้อนหลังอย่างน้อย 2 วันจึงจะพยากรณ์ได้ (ตอนนี้มี ${h} ชม.)`,
-            mWait: 'กำลังดึงข้อมูลย้อนหลังจากเซนเซอร์เพื่อพยากรณ์…',
-            mFail: 'ดึงข้อมูลย้อนหลังจากเซนเซอร์ไม่ได้ จึงยังพยากรณ์ไม่ได้',
-            acc: (pm, tc, pct) => `ทดสอบย้อนหลัง 24 ชม. ข้างหน้า: PM2.5 คลาดเคลื่อนเฉลี่ย ±${pm} µg/m³` + (pct > 0 ? ` (แม่นกว่าการใช้ค่าล่าสุดคงที่ ${pct}%)` : '') + (tc ? ` · อุณหภูมิ ±${tc}°C` : ''),
-            sources: 'ข้อมูลทั้งหมดจากเซนเซอร์ มรภ.ภูเก็ต (InfluxDB ผ่าน Aerolink API) — ไม่ใช้แหล่งข้อมูลภายนอก',
+            loading: 'กำลังดึงข้อมูลจากเครื่องวัด…',
+            apiOff: 'ยังไม่ได้ตั้งค่า API ของเซนเซอร์ (config.js)',
+            error: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ระบบจะลองใหม่อัตโนมัติ', retry: 'ลองอีกครั้ง',
+            noLiveText: 'ไม่มีข้อมูลจากเครื่องวัดใน 15 นาทีล่าสุด',
+            measuredAt: tm => `ค่าเฉลี่ย 15 นาที · ส่งล่าสุด ${tm}`,
+            mProphet: (d, at) => `พยากรณ์ด้วยโมเดล Prophet จากข้อมูลจริงของเครื่องวัด${d ? ` ${d} วัน` : ''} อัปเดตทุกชั่วโมง` + (at ? ` · คำนวณเมื่อ ${at}` : ''),
+            mCollect: 'กำลังรวบรวมข้อมูล — ต้องมีข้อมูลจริงอย่างน้อย 48 ชั่วโมงจึงจะพยากรณ์ได้',
+            mWait: 'กำลังโหลดผลพยากรณ์…',
+            mFail: 'ดึงผลพยากรณ์จากเซิร์ฟเวอร์ไม่ได้ ระบบจะลองใหม่อัตโนมัติ',
+            mNoStation: 'ยังไม่มีผลพยากรณ์ของจุดนี้',
+            sources: 'ข้อมูลทั้งหมดจากเครื่องวัด มรภ.ภูเก็ต ผ่าน Aerolink API — ตัวเลขชุดเดียวกับ Discord และ Grafana',
             days: ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัส', 'ศุกร์', 'เสาร์'],
             levels: ['ดีมาก', 'ดี', 'ปานกลาง', 'เริ่มมีผลกระทบ', 'มีผลต่อสุขภาพ'],
             advice: ['ทำกิจกรรมกลางแจ้งได้ตามปกติ', 'ทำกิจกรรมกลางแจ้งได้ตามปกติ', 'ผู้มีโรคประจำตัวควรระวัง', 'ควรสวมหน้ากากอนามัย', 'งดกิจกรรมกลางแจ้ง ปิดหน้าต่าง'],
         },
         en: {
             badge: 'Air & weather forecast', title: 'Air quality around campus',
-            sub: 'Live readings from the PKRU sensors with a 5-day PM2.5, temperature and humidity forecast built from the sensors’ own history',
-            today: 'Today', hourly: 'Hourly forecast', hourlyDay: 'Forecast for the day',
+            sub: '15-minute averages from the PKRU monitors with a 5-day PM2.5, temperature and humidity forecast',
+            today: 'Today', hourly: 'Hourly forecast', hourlyDay: 'Forecast for the day', station: 'Station', allStations: 'All stations',
             feels: 'Feels like', humidity: 'Humidity', humAvg: 'Avg. humidity', temp: 'Temperature', tempRange: 'High / low',
             pm10: 'PM10', pm1: 'PM1.0', lux: 'Light', online: 'Online', updated: 'Updated',
             heatMax: 'Hottest feel', pmMax: 'Peak PM2.5', pmMin: 'Lowest PM2.5', over: 'Above 37.5', hoursUnit: 'h',
             avgDay: 'Forecast daily average', peakAt: 'at',
-            now: 'Now', sensor: 'PKRU sensors', noLive: 'No live data', lastKnown: 'Last reading', forecastChip: 'Forecast',
+            now: 'Now', sensor: '15-min average', noLive: 'No data', forecastChip: 'Forecast',
             modePm: 'PM2.5', modeTemp: 'Temperature', band: 'Shaded band = likely range (80%)', watch: 'Watch level 37.5',
-            loading: 'Fetching sensor data…',
-            apiOff: 'The sensor API is not configured (config.js), so there is no forecast yet',
-            error: 'Cannot reach the sensors — retrying automatically', retry: 'Try again',
-            noLiveText: 'No recent reading from the sensors yet',
-            measuredAt: tm => `Measured ${tm}`,
-            staleAt: tm => `Measured ${tm} · no new readings yet`,
-            mLocal: d => `Forecast from the hourly pattern in ${d} days of sensor history (InfluxDB) — further ahead, values move toward the usual level for that hour`,
-            mNeed: h => `At least 2 days of sensor history are needed to forecast (currently ${h} h)`,
-            mWait: 'Fetching sensor history to build the forecast…',
-            mFail: 'Could not fetch the sensor history, so there is no forecast yet',
-            acc: (pm, tc, pct) => `Back-test over the next 24 h: PM2.5 average error ±${pm} µg/m³` + (pct > 0 ? ` (${pct}% better than repeating the latest value)` : '') + (tc ? ` · temperature ±${tc}°C` : ''),
-            sources: 'All values come from the PKRU sensors (InfluxDB via the Aerolink API) — no outside data sources',
+            loading: 'Fetching data from the monitors…',
+            apiOff: 'The sensor API is not configured (config.js)',
+            error: 'Cannot reach the server — retrying automatically', retry: 'Try again',
+            noLiveText: 'No data from the monitors in the last 15 minutes',
+            measuredAt: tm => `15-min average · last report ${tm}`,
+            mProphet: (d, at) => `Forecast by a Prophet model trained on${d ? ` ${d} days of` : ''} real monitor data, updated every hour` + (at ? ` · generated ${at}` : ''),
+            mCollect: 'Collecting data — at least 48 hours of real data are needed before forecasting',
+            mWait: 'Loading the forecast…',
+            mFail: 'Could not load the forecast from the server — retrying automatically',
+            mNoStation: 'No forecast for this station yet',
+            sources: 'All values come from the PKRU monitors via the Aerolink API — the same numbers as Discord and Grafana',
             days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
             levels: ['Very good', 'Good', 'Moderate', 'Unhealthy for sensitive groups', 'Unhealthy'],
             advice: ['Outdoor activities are fine', 'Outdoor activities are fine', 'People with health conditions should take care', 'Wear a face mask', 'Avoid outdoor activities and close windows'],
@@ -86,7 +82,7 @@
     };
     const t = k => TXT[lang()][k];
 
-    // ---------- เกณฑ์ PM2.5 (เหมือนแดชบอร์ด) ----------
+    // ---------- เกณฑ์ PM2.5 (กรมควบคุมมลพิษ — เหมือนแดชบอร์ดและเซิร์ฟเวอร์) ----------
     const PM_COLORS = ['#22d3ee', '#10b981', '#eab308', '#f97316', '#f43f5e'];
     const pmLevel = v => (v <= 15 ? 0 : v <= 25 ? 1 : v <= 37.5 ? 2 : v <= 75 ? 3 : 4);
     const pmColor = v => PM_COLORS[pmLevel(v)];
@@ -107,10 +103,11 @@
     const tileIcon = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TILE_ICON[k]}</svg>`;
 
     // ---------- เวลา (Asia/Bangkok) ----------
-    const bkkIso = ms => new Date(ms + 7 * HOUR).toISOString().slice(0, 16); // "2026-10-04T17:00" (เวลาไทย)
+    const bkkIso = ms => new Date(ms + 7 * HOUR).toISOString().slice(0, 16); // "2026-12-12T20:00" (เวลาไทย)
     const isoToMs = iso => Date.parse(`${iso}:00+07:00`);
     const hourOf = iso => +iso.slice(11, 13);
     const floorHour = ms => Math.floor(ms / HOUR) * HOUR;
+    const todayBkk = () => bkkIso(Date.now()).slice(0, 10);
     function hourLabel(iso) {
         const h = hourOf(iso);
         if (lang() === 'th') return `${String(h).padStart(2, '0')}:00`;
@@ -126,12 +123,12 @@
     }
     // เวลา + วันที่ (ถ้าไม่ใช่วันนี้)
     function whenLabel(ms) {
-        if (bkkIso(ms).slice(0, 10) === bkkIso(Date.now()).slice(0, 10)) return clockLabel(ms);
+        if (bkkIso(ms).slice(0, 10) === todayBkk()) return clockLabel(ms);
         const d = new Date(ms).toLocaleDateString(lang() === 'th' ? 'th-TH' : 'en-GB', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short' });
         return `${d} ${clockLabel(ms)}`;
     }
     function dayName(dateStr, i) {
-        if (i === 0) return t('today');
+        if (i === 0 && dateStr === todayBkk()) return t('today');
         const [y, m, d] = dateStr.split('-').map(Number);
         return t('days')[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
     }
@@ -139,8 +136,6 @@
         const [y, m, d] = dateStr.split('-').map(Number);
         return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(lang() === 'th' ? 'th-TH' : 'en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'short' });
     }
-    // วันที่ (เวลาไทย) ของวันนี้และวันถัดไป
-    const dayDates = () => Array.from({ length: FORECAST_CONFIG.days }, (_, i) => bkkIso(Date.now() + i * 24 * HOUR).slice(0, 10));
 
     // ---------- ตัวช่วย ----------
     const num = v => typeof v === 'number' && Number.isFinite(v);
@@ -149,7 +144,7 @@
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const avg = arr => { const a = arr.filter(num); return a.length ? a.reduce((s, v) => s + v, 0) / a.length : null; };
 
-    // ดัชนีความร้อน (รู้สึกเหมือน) จากอุณหภูมิและความชื้นของเซนเซอร์ — สูตร NOAA (Rothfusz)
+    // ดัชนีความร้อน (รู้สึกเหมือน) จากอุณหภูมิและความชื้น — สูตร NOAA (Rothfusz)
     function heatIndex(tc, rh) {
         if (!num(tc) || !num(rh)) return null;
         const T = tc * 9 / 5 + 32;
@@ -167,122 +162,132 @@
         return v >= 10000 ? `${(v / 1000).toFixed(0)}k lux` : `${Math.round(v).toLocaleString('en-US')} lux`;
     }
 
-    // ---------- ดึงข้อมูลเซนเซอร์ (ผ่าน api.js) ----------
-    async function loadHistory() {
-        const res = await API.history(FORECAST_CONFIG.historyDays * 24, { fields: FIELDS });
-        // เก็บแค่ค่าเฉลี่ยทั้งวิทยาเขตรายชั่วโมง (เล็กพอจะจำไว้ในเบราว์เซอร์)
-        const byHour = new Map();
-        FIELDS.forEach(f => {
-            MODEL.campusHourly(res.rows, f).forEach((v, tt) => {
-                const row = byHour.get(tt) || { t: tt };
-                row[f] = v;
-                byHour.set(tt, row);
-            });
-        });
-        const rows = [...byHour.values()].sort((a, b) => a.t - b.t).map(r => ({ nodeId: 'campus', ...r }));
-        return { rows, at: Date.now() };
-    }
-
-    function readCache(key, maxAgeMin) {
-        try {
-            const c = JSON.parse(localStorage.getItem(key) || 'null');
-            if (c && c.at && Date.now() - c.at < maxAgeMin * 60000) return c;
-        } catch { /* ignore */ }
-        return null;
-    }
-    function writeCache(key, value) {
-        try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
-    }
-
     // ---------- สถานะ ----------
     const state = {
-        history: null,        // { rows: [{t, pm25, temperature, humidity}] } ค่าเฉลี่ยทั้งวิทยาเขตรายชั่วโมง
-        historyState: API.enabled && MODEL ? 'loading' : 'off',   // 'loading' | 'ok' | 'fail' | 'off'
-        latest: null,         // { pm25, pm10, pm1, temperature, humidity, lux, time, online, stale }
-        latestState: API.enabled ? 'loading' : 'off',              // 'loading' | 'ok' | 'stale' | 'empty' | 'fail' | 'off'
-        fc: {},               // { pm25, temperature, humidity } ผลจาก pm25-forecast.js
+        latest: [],           // แถวจาก /api/latest (ค่าเฉลี่ย 15 นาทีต่ออาคาร)
+        latestState: API.enabled ? 'loading' : 'off',      // 'loading' | 'ok' | 'empty' | 'fail' | 'off'
+        forecast: null,       // ผลจาก /api/forecast
+        forecastState: API.enabled ? 'loading' : 'off',    // 'loading' | 'ok' | 'nodata' | 'fail' | 'off'
+        station: ALL,         // 'all' หรือ nodeId
         selected: 0,
         mode: 'pm',           // 'pm' | 'temp'
     };
-    const live = () => state.latestState === 'ok' && !!state.latest;
-    // ค่าที่จะแสดงในการ์ด "วันนี้": ค่าสด → ถ้าไม่มี ใช้ค่าล่าสุดที่เซนเซอร์เคยส่ง (บอกเวลาที่วัดชัดเจน)
-    function known() {
-        if (state.latest) return state.latest;
-        const rows = state.history ? state.history.rows : [];
-        const last = rows[rows.length - 1];
-        if (!last) return null;
-        return { pm25: last.pm25, temperature: last.temperature, humidity: last.humidity, pm10: null, pm1: null, lux: null, time: last.t, online: 0, stale: true, hourly: true };
+
+    // รายชื่อจุดตรวจวัดที่มีข้อมูล (จากผลพยากรณ์ + ค่าปัจจุบัน)
+    function stations() {
+        const map = new Map();
+        const add = r => { if (r && r.nodeId && !map.has(r.nodeId)) map.set(r.nodeId, { nodeId: r.nodeId, th: r.locationTh || r.location || r.nodeId, en: r.location || r.locationTh || r.nodeId }); };
+        (state.forecast ? state.forecast.devices : []).forEach(add);
+        state.latest.forEach(add);
+        return [...map.values()].sort((a, b) => a.nodeId.localeCompare(b.nodeId));
+    }
+    const stationName = s => (lang() === 'en' ? s.en : s.th);
+
+    // ค่าเฉลี่ย 15 นาทีของจุดที่เลือก (ทุกจุด = เฉลี่ยข้ามอาคาร)
+    function current() {
+        const rows = state.station === ALL ? state.latest : state.latest.filter(r => r.nodeId === state.station);
+        if (!rows.length) return null;
+        const pick = k => avg(rows.map(r => r[k]));
+        const times = rows.map(r => (r.time ? r.time.getTime() : null)).filter(num);
+        return {
+            pm25: pick('pm25'), pm10: pick('pm10'), pm1: pick('pm1'),
+            temperature: pick('temperature'), humidity: pick('humidity'), lux: pick('lux'),
+            time: times.length ? Math.max(...times) : null,
+            online: new Set(rows.map(r => r.nodeId)).size,
+        };
     }
 
-    function rebuildForecast() {
-        state.fc = {};
-        if (!MODEL) return;
-        FIELDS.forEach(f => {
-            const rows = (state.history ? state.history.rows : []).filter(r => num(r[f]));
-            if (live() && num(state.latest[f])) rows.push({ nodeId: 'campus-now', t: state.latest.time, [f]: state.latest[f] });
-            if (!rows.length) return;
-            state.fc[f] = MODEL.build({ rows, field: f, now: Date.now(), hours: FORECAST_CONFIG.days * 24 + 24 });
+    // ผลพยากรณ์ของจุดที่เลือก
+    function devicesFor() {
+        const list = state.forecast ? state.forecast.devices : [];
+        return state.station === ALL ? list : list.filter(d => d.nodeId === state.station);
+    }
+    // รายชั่วโมง: Map<ms, {pm25, pm25Lo, ...}> (ทุกจุด = เฉลี่ยของทุกอาคารในชั่วโมงเดียวกัน)
+    const KEYS = ['pm25', 'pm25Lo', 'pm25Hi', 'temperature', 'temperatureLo', 'temperatureHi', 'humidity', 'humidityLo', 'humidityHi'];
+    function hourlySeries() {
+        const byT = new Map();
+        devicesFor().forEach(d => d.hourly.forEach(h => {
+            const cur = byT.get(h.t) || [];
+            cur.push(h);
+            byT.set(h.t, cur);
+        }));
+        const out = new Map();
+        byT.forEach((list, ms) => {
+            const row = { t: ms };
+            KEYS.forEach(k => { row[k] = avg(list.map(h => h[k])); });
+            out.set(ms, row);
         });
+        return out;
     }
-    const canForecast = () => !!(state.fc.pm25 && state.fc.pm25.hasProfile);
+    const hasForecast = () => state.forecastState === 'ok' && devicesFor().some(d => d.hourly.length);
 
-    // ค่าที่ชั่วโมงหนึ่ง: ค่าจริง (ถ้ามี) → ค่าพยากรณ์
-    function valueAt(field, ms) {
-        const fc = state.fc[field];
-        if (!fc) return null;
-        const obs = fc.observed.get(ms);
-        if (num(obs) && ms <= Date.now()) return { v: obs, measured: true };
-        if (!fc.hasProfile) return null;
-        const p = fc.points.find(x => x.t === ms);
-        return p ? { v: p.v, lo: p.lo, hi: p.hi } : null;
+    // ค่าที่ชั่วโมงหนึ่ง → { v, lo, hi }
+    function valueAt(series, field, ms) {
+        const h = series.get(ms);
+        if (!h || !num(h[field])) return null;
+        return { v: h[field], lo: h[field + 'Lo'], hi: h[field + 'Hi'] };
     }
 
-    function hourRow(ms) {
-        const pm = valueAt('pm25', ms), tp = valueAt('temperature', ms), hm = valueAt('humidity', ms);
-        return { time: bkkIso(ms), ms, pm, temp: tp ? tp.v : null, hum: hm ? hm.v : null };
+    // วันที่จะแสดงในแท็บ: วันนี้ + วันถัดไปที่มีผลพยากรณ์ (เวลาไทย)
+    function dayDates(series) {
+        const set = new Set([todayBkk()]);
+        devicesFor().forEach(d => d.daily.forEach(x => set.add(x.date)));
+        series.forEach((_, ms) => set.add(bkkIso(ms).slice(0, 10)));
+        return [...set].filter(d => d >= todayBkk()).sort().slice(0, FORECAST_CONFIG.days);
     }
 
-    function rowsFor(dayIndex) {
+    function rowsFor(series, date, isToday) {
         const n = FORECAST_CONFIG.slots;
         const out = [];
-        if (dayIndex === 0) {
+        const make = ms => {
+            const pm = valueAt(series, 'pm25', ms), tp = valueAt(series, 'temperature', ms), hm = valueAt(series, 'humidity', ms);
+            return { time: bkkIso(ms), ms, pm, temp: tp ? tp.v : null, hum: hm ? hm.v : null };
+        };
+        if (isToday) {
             const start = floorHour(Date.now());
-            for (let k = 0; k < n; k++) out.push(hourRow(start + k * HOUR));
-            // ช่องแรก = ตอนนี้: ใช้ค่าล่าสุดจากเซนเซอร์
-            out[0].isNow = true;
-            if (live()) {
-                if (num(state.latest.pm25)) out[0].pm = { v: state.latest.pm25, measured: true };
-                if (num(state.latest.temperature)) out[0].temp = state.latest.temperature;
-                if (num(state.latest.humidity)) out[0].hum = state.latest.humidity;
-            }
+            for (let k = 0; k < n; k++) out.push(make(start + k * HOUR));
+            // ช่องแรก = ตอนนี้: ค่าเฉลี่ย 15 นาทีจากเครื่องวัด (ไม่ใช่ค่าพยากรณ์)
+            const C = current();
+            out[0] = { time: bkkIso(Date.now()), ms: Date.now(), isNow: true,
+                pm: C && num(C.pm25) ? { v: C.pm25, measured: true } : null,
+                temp: C ? C.temperature : null, hum: C ? C.humidity : null };
         } else {
-            const start = isoToMs(`${dayDates()[dayIndex]}T00:00`);
-            for (let k = 0; k < n; k++) out.push(hourRow(start + k * 3 * HOUR));
+            const start = isoToMs(`${date}T00:00`);
+            for (let k = 0; k < n; k++) out.push(make(start + k * 3 * HOUR));
         }
         return out;
     }
 
-    // สรุปค่าทั้งวัน (ค่าจริงที่ผ่านมาแล้ว + ค่าพยากรณ์)
-    function dayStats(dayIndex) {
-        const date = dayDates()[dayIndex];
-        const hours = Array.from({ length: 24 }, (_, hh) => isoToMs(`${date}T${String(hh).padStart(2, '0')}:00`));
-        const series = f => hours.map(ms => { const p = valueAt(f, ms); return p && num(p.v) ? { ms, v: p.v } : null; }).filter(Boolean);
-        const pm = series('pm25'), tp = series('temperature'), hm = series('humidity');
-        const pick = (arr, cmp) => (arr.length ? arr.reduce((a, b) => (cmp(b.v, a.v) ? b : a)) : null);
-        const pmMax = pick(pm, (a, b) => a > b), pmMin = pick(pm, (a, b) => a < b);
-        const hmBy = new Map(hm.map(x => [x.ms, x.v]));
-        const heat = tp.map(x => heatIndex(x.v, hmBy.get(x.ms))).filter(num);
-        return {
+    // สรุปทั้งวัน — อาคารเดียวใช้ค่าสรุปรายวันจากเซิร์ฟเวอร์ตรงๆ (ตรงกับ Discord) ส่วนที่เหลือคิดจากรายชั่วโมง
+    function dayStats(series, date) {
+        const hours = [];
+        series.forEach((h, ms) => { if (bkkIso(ms).slice(0, 10) === date) hours.push(h); });
+        hours.sort((a, b) => a.t - b.t);
+        const pick = (field, cmp) => hours.filter(h => num(h[field])).reduce((a, b) => (!a || cmp(b[field], a[field]) ? b : a), null);
+        const pmMax = pick('pm25', (a, b) => a > b), pmMin = pick('pm25', (a, b) => a < b);
+        const temps = hours.map(h => h.temperature).filter(num);
+        const heat = hours.map(h => heatIndex(h.temperature, h.humidity)).filter(num);
+        const pmVals = hours.map(h => h.pm25).filter(num);
+        const s = {
             date,
-            pm: pm.length ? avg(pm.map(x => x.v)) : null,
-            pmMax: pmMax ? pmMax.v : null, pmMaxIso: pmMax ? bkkIso(pmMax.ms) : null,
-            pmMin: pmMin ? pmMin.v : null, pmMinIso: pmMin ? bkkIso(pmMin.ms) : null,
-            over: pm.length ? pm.filter(x => x.v > 37.5).length : null,
-            tMax: tp.length ? Math.max(...tp.map(x => x.v)) : null,
-            tMin: tp.length ? Math.min(...tp.map(x => x.v)) : null,
-            hum: hm.length ? avg(hm.map(x => x.v)) : null,
-            heatMax: heat.length ? Math.max(...heat) : null,
+            pm: avg(pmVals), pmMax: pmMax ? pmMax.pm25 : null, pmMaxIso: pmMax ? bkkIso(pmMax.t) : null,
+            pmMin: pmMin ? pmMin.pm25 : null, pmMinIso: pmMin ? bkkIso(pmMin.t) : null,
+            over: pmVals.length ? pmVals.filter(v => v > 37.5).length : null,
+            tMax: temps.length ? Math.max(...temps) : null, tMin: temps.length ? Math.min(...temps) : null,
+            hum: avg(hours.map(h => h.humidity)), heatMax: heat.length ? Math.max(...heat) : null,
         };
+        const devs = devicesFor();
+        if (devs.length === 1) {
+            const d = devs[0].daily.find(x => x.date === date);
+            if (d) {
+                if (num(d.pm25Mean)) s.pm = d.pm25Mean;
+                if (num(d.pm25Max)) s.pmMax = d.pm25Max;
+                if (num(d.temperatureMax)) s.tMax = d.temperatureMax;
+                if (num(d.temperatureMin)) s.tMin = d.temperatureMin;
+                if (num(d.humidityMean)) s.hum = d.humidityMean;
+            }
+        }
+        return s;
     }
 
     // ---------- วาดหน้า ----------
@@ -294,7 +299,7 @@
     const renderShell = inner => { root.innerHTML = header() + inner; };
     const renderMessage = (text, retry) => {
         renderShell(`<div class="fc-state${retry ? ' fc-error' : ''}" role="${retry ? 'alert' : 'status'}"><span>${text}</span>${retry ? `<button type="button" class="fc-retry">${t('retry')}</button>` : ''}</div>`);
-        root.querySelector('.fc-retry')?.addEventListener('click', () => { renderMessage(t('loading')); refreshAll(true); });
+        root.querySelector('.fc-retry')?.addEventListener('click', () => { renderMessage(t('loading')); refreshAll(); });
     };
 
     function smoothPath(pts, W) {
@@ -324,7 +329,7 @@
             return `<svg class="fc-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${t('modeTemp')}">
                 <path class="fc-area" d="${d} L${W},${H} L0,${H} Z"/><path class="fc-line" d="${d}"/></svg>`;
         }
-        // โหมด PM2.5: เส้นพยากรณ์ + ช่วงคาดการณ์ + เส้นเกณฑ์
+        // โหมด PM2.5: เส้นพยากรณ์ + ช่วงความเชื่อมั่น 80% + เส้นเกณฑ์
         const pms = rows.map(r => r.pm);
         const highs = pms.map(p => (p ? (num(p.hi) ? p.hi : p.v) : null)).filter(num);
         if (highs.length < 2) return '';
@@ -336,7 +341,7 @@
         let band = '';
         if (bandIdx.length >= 2) {
             const hi = bandIdx.map(i => [xs(i), y(pms[i].hi)]);
-            const lo = bandIdx.map(i => [xs(i), y(pms[i].lo)]).reverse();
+            const lo = bandIdx.map(i => [xs(i), y(Math.max(0, pms[i].lo))]).reverse();
             band = `<path class="fc-band" d="M${hi.map(p => p.map(n => n.toFixed(1)).join(',')).join(' L')} L${lo.map(p => p.map(n => n.toFixed(1)).join(',')).join(' L')} Z"/>`;
         }
         const guides = [15, 25, 37.5, 75].filter(v => v < maxV).map(v =>
@@ -348,63 +353,74 @@
     }
 
     function methodNote() {
-        if (state.historyState === 'loading') return t('mWait');
-        if (state.historyState === 'fail' && !state.history) return t('mFail');
-        const fc = state.fc.pm25;
-        if (!canForecast()) return t('mNeed')(fc ? fc.historyHours : 0);
-        const days = Math.max(1, Math.round(fc.historyHours / 24));
-        let text = t('mLocal')(days);
-        const bt = fc.backtest, btT = state.fc.temperature && state.fc.temperature.backtest;
-        if (bt && num(bt.mae) && bt.samples >= 24) {
-            const pct = num(bt.maeNaive) && bt.maeNaive > 0 ? Math.round((1 - bt.mae / bt.maeNaive) * 100) : 0;
-            const tc = btT && num(btT.mae) && btT.samples >= 24 ? btT.mae.toFixed(1) : null;
-            text += `<br>${t('acc')(bt.mae.toFixed(1), tc, pct)}`;
-        }
-        return text;
+        if (state.forecastState === 'loading') return t('mWait');
+        if (state.forecastState === 'nodata') return t('mCollect');
+        if (state.forecastState === 'fail') return t('mFail');
+        const devs = devicesFor();
+        if (!devs.some(d => d.hourly.length)) return t('mNoStation');
+        const gen = devs.map(d => d.generatedAt).filter(num);
+        const train = devs.map(d => d.trainHours).filter(num);
+        const days = train.length ? Math.max(1, Math.round(Math.min(...train) / 24)) : null;
+        return t('mProphet')(days, gen.length ? whenLabel(Math.max(...gen)) : null);
     }
 
     function render() {
-        // ยังไม่มีข้อมูลอะไรเลย → แสดงสถานะแทน
         if (!API.enabled) { renderMessage(t('apiOff')); return; }
-        const anyData = state.latest || (state.history && state.history.rows.length);
+        const anyData = state.latest.length || hasForecastAny();
         if (!anyData) {
-            if (state.latestState === 'loading' || state.historyState === 'loading') renderMessage(t('loading'));
-            else renderMessage(t('error'), true);
+            if (state.latestState === 'loading' || state.forecastState === 'loading') renderMessage(t('loading'));
+            else if (state.latestState === 'fail' && state.forecastState === 'fail') renderMessage(t('error'), true);
+            else if (state.forecastState === 'nodata') renderMessage(`${t('noLiveText')}<br>${t('mCollect')}`);
+            else renderMessage(t('noLiveText'));
             return;
         }
         const keep = {
             hours: root.querySelector('.fc-scroll')?.scrollLeft || 0,
             tabs: root.querySelector('.fc-tabs')?.scrollLeft || 0,
-            focus: root.contains(document.activeElement) ? (document.activeElement.dataset.day !== undefined ? `.fc-tab[data-day="${document.activeElement.dataset.day}"]` : document.activeElement.dataset.mode ? `.fc-mode [data-mode="${document.activeElement.dataset.mode}"]` : null) : null,
+            focus: root.contains(document.activeElement)
+                ? (document.activeElement.dataset.day !== undefined ? `.fc-tab[data-day="${document.activeElement.dataset.day}"]`
+                    : document.activeElement.dataset.mode ? `.fc-mode [data-mode="${document.activeElement.dataset.mode}"]`
+                        : document.activeElement.dataset.station ? `[data-station="${document.activeElement.dataset.station}"]` : null)
+                : null,
         };
         draw();
         const sc = root.querySelector('.fc-scroll'); if (sc) sc.scrollLeft = keep.hours;
         const tb = root.querySelector('.fc-tabs'); if (tb) tb.scrollLeft = keep.tabs;
         if (keep.focus) root.querySelector(keep.focus)?.focus({ preventScroll: true });
     }
+    const hasForecastAny = () => state.forecastState === 'ok' && state.forecast && state.forecast.devices.some(d => d.hourly.length);
 
     function draw() {
-        const dates = dayDates();
-        // ยังพยากรณ์ไม่ได้ → แสดงเฉพาะวันนี้
-        const dayCount = canForecast() ? dates.length : 1;
-        if (state.selected >= dayCount) state.selected = 0;
+        const list = stations();
+        if (state.station !== ALL && !list.some(s => s.nodeId === state.station)) state.station = ALL;
+        const series = hourlySeries();
+        const dates = hasForecast() ? dayDates(series) : [todayBkk()];
+        if (state.selected >= dates.length) state.selected = 0;
         const sel = state.selected;
-        const today = sel === 0;
-        const L = known();
-        const ds = dayStats(sel);
-        const rows = rowsFor(sel);
+        const date = dates[sel];
+        const isToday = date === todayBkk();
+        const C = current();
+        const ds = dayStats(series, date);
+        const rows = rowsFor(series, date, isToday);
 
-        const pmNow = today ? (L && num(L.pm25) ? L.pm25 : null) : ds.pm;
+        const pmNow = isToday ? (C && num(C.pm25) ? C.pm25 : null) : ds.pm;
         const lvl = num(pmNow) ? pmLevel(pmNow) : null;
         const hourNow = hourOf(bkkIso(Date.now()));
-        const night = today && (hourNow < 6 || hourNow >= 18);
+        const night = isToday && (hourNow < 6 || hourNow >= 18);
 
-        const tabs = dates.slice(0, dayCount).map((date, i) => {
-            const s = dayStats(i);
-            const tMax = i === 0 && live() && num(L.temperature) ? Math.max(L.temperature, s.tMax ?? -99) : s.tMax;
-            const pmChip = num(s.pmMax) ? `<span class="fc-tab-pm" style="--pm:${pmColor(s.pmMax)}" title="${t('pmMax')}"><i></i>${r0(s.pmMax)}</span>` : '';
+        const stationBar = list.length > 1 ? `<div class="fc-mode fc-stations" role="group" aria-label="${t('station')}">
+            <button type="button" data-station="${ALL}" aria-pressed="${state.station === ALL}">${t('allStations')}</button>
+            ${list.map(s => `<button type="button" data-station="${esc(s.nodeId)}" aria-pressed="${state.station === s.nodeId}">${esc(stationName(s))}</button>`).join('')}
+        </div>` : '';
+
+        const tabs = dates.map((d, i) => {
+            const s = dayStats(series, d);
+            const today = d === todayBkk();
+            const tMax = today && C && num(C.temperature) ? Math.max(C.temperature, num(s.tMax) ? s.tMax : -99) : s.tMax;
+            const pmMax = today && C && num(C.pm25) ? Math.max(C.pm25, num(s.pmMax) ? s.pmMax : -1) : s.pmMax;
+            const pmChip = num(pmMax) ? `<span class="fc-tab-pm" style="--pm:${pmColor(pmMax)}" title="${t('pmMax')}"><i></i>${r0(pmMax)}</span>` : '';
             return `<button type="button" class="fc-tab${i === sel ? ' active' : ''}" data-day="${i}" aria-pressed="${i === sel}">
-                <span class="fc-tab-day">${dayName(date, i)}</span>
+                <span class="fc-tab-day">${dayName(d, i)}</span>
                 <span class="fc-tab-temp">${r0(tMax)}<sup>°</sup></span>
                 ${pmChip}
             </button>`;
@@ -414,16 +430,17 @@
             <span class="fc-tile-label">${tileIcon(key)}${label}</span>
             <span class="fc-tile-value">${value}</span>${note ? `<small>${note}</small>` : ''}
         </div>`;
+        const total = state.station === ALL ? NODE_COUNT : 1;
         let tiles;
-        if (today) {
-            const feels = L ? heatIndex(L.temperature, L.humidity) : null;
+        if (isToday) {
+            const feels = C ? heatIndex(C.temperature, C.humidity) : null;
             tiles = [
-                tile('temp', t('temp'), L && num(L.temperature) ? `${r1(L.temperature)}°C` : '--', num(feels) ? `${t('feels')} ${r0(feels)}°` : ''),
-                tile('humidity', t('humidity'), L && num(L.humidity) ? `${Math.round(L.humidity)}%` : '--'),
-                tile('pm10', t('pm10'), L && num(L.pm10) ? `${r1(L.pm10)} µg/m³` : '--'),
-                tile('pm1', t('pm1'), L && num(L.pm1) ? `${r1(L.pm1)} µg/m³` : '--'),
-                tile('lux', t('lux'), L ? luxText(L.lux) : '--'),
-                tile('online', t('online'), `${live() ? L.online : 0}/${FORECAST_CONFIG.nodes}`, L ? `${t('updated')} ${whenLabel(L.time)}` : ''),
+                tile('temp', t('temp'), C && num(C.temperature) ? `${r1(C.temperature)}°C` : '--', num(feels) ? `${t('feels')} ${r0(feels)}°` : ''),
+                tile('humidity', t('humidity'), C && num(C.humidity) ? `${Math.round(C.humidity)}%` : '--'),
+                tile('pm10', t('pm10'), C && num(C.pm10) ? `${r1(C.pm10)} µg/m³` : '--'),
+                tile('pm1', t('pm1'), C && num(C.pm1) ? `${r1(C.pm1)} µg/m³` : '--'),
+                tile('lux', t('lux'), C ? luxText(C.lux) : '--'),
+                tile('online', t('online'), `${C ? C.online : 0}/${total}`, C && num(C.time) ? `${t('updated')} ${whenLabel(C.time)}` : ''),
             ];
         } else {
             tiles = [
@@ -436,15 +453,15 @@
             ];
         }
 
-        const sourceChip = today
-            ? `<span class="fc-src${live() ? ' is-live' : ''}"><i></i>${live() ? t('sensor') : L ? t('lastKnown') : t('noLive')}</span>`
+        const sourceChip = isToday
+            ? `<span class="fc-src${C ? ' is-live' : ''}"><i></i>${C ? t('sensor') : t('noLive')}</span>`
             : `<span class="fc-src"><i></i>${t('forecastChip')}</span>`;
-        const descLine = today
-            ? (!L ? t('noLiveText') : L.stale ? t('staleAt')(whenLabel(L.time)) : t('measuredAt')(clockLabel(L.time)))
+        const descLine = isToday
+            ? (C && num(C.time) ? t('measuredAt')(whenLabel(C.time)) : C ? t('sensor') : t('noLiveText'))
             : t('avgDay');
-        const current = `<article class="fc-now" style="--aqi:${lvl === null ? '#64748b' : PM_COLORS[lvl]}">
+        const currentCard = `<article class="fc-now" style="--aqi:${lvl === null ? '#64748b' : PM_COLORS[lvl]}">
             <div class="fc-photo${night ? ' is-night' : ''}">
-                <div class="fc-photo-top">${sourceChip}<span class="fc-clock">${today ? clockLabel() : esc(dateLabel(ds.date))}</span></div>
+                <div class="fc-photo-top">${sourceChip}<span class="fc-clock">${isToday ? clockLabel() : esc(dateLabel(date))}</span></div>
                 <div class="fc-photo-bottom">
                     <div class="fc-big-wrap">
                         <span class="fc-big-label">PM2.5</span>
@@ -476,7 +493,7 @@
 
         const hourly = `<article class="fc-hourly">
             <div class="fc-hourly-head">
-                <h3>${today ? t('hourly') : `${t('hourlyDay')} · ${esc(dateLabel(ds.date))}`}</h3>
+                <h3>${isToday ? t('hourly') : `${t('hourlyDay')} · ${esc(dateLabel(date))}`}</h3>
                 <div class="fc-mode" role="group" aria-label="${t('hourly')}">
                     <button type="button" data-mode="pm" aria-pressed="${state.mode === 'pm'}">${t('modePm')}</button>
                     <button type="button" data-mode="temp" aria-pressed="${state.mode === 'temp'}">${t('modeTemp')}</button>
@@ -486,16 +503,16 @@
                 <div class="fc-track" style="--fc-cols:${rows.length}">
                     <div class="fc-chart-box">
                         ${chartSvg(rows)}
-                        ${state.mode === 'pm' && canForecast() ? `<span class="fc-chart-legend"><i class="fc-legend-band"></i>${t('band')}<i class="fc-legend-watch"></i>${t('watch')}</span>` : ''}
+                        ${state.mode === 'pm' && hasForecast() ? `<span class="fc-chart-legend"><i class="fc-legend-band"></i>${t('band')}<i class="fc-legend-watch"></i>${t('watch')}</span>` : ''}
                     </div>
                     <div class="fc-hours">${cards}</div>
                 </div>
             </div>
-            <p class="fc-method">${methodNote()}</p>
+            <p class="fc-method">${esc(methodNote())}</p>
         </article>`;
 
-        renderShell(`<div class="fc-tabs" role="group" aria-label="${t('badge')}">${tabs}</div>
-            <div class="fc-grid">${current}${hourly}</div>
+        renderShell(`${stationBar}<div class="fc-tabs" role="group" aria-label="${t('badge')}">${tabs}</div>
+            <div class="fc-grid">${currentCard}${hourly}</div>
             <p class="fc-source">${t('sources')}</p>`);
 
         root.querySelectorAll('.fc-tab').forEach(b => b.addEventListener('click', () => {
@@ -503,67 +520,52 @@
             const sc = root.querySelector('.fc-scroll'); if (sc) sc.scrollLeft = 0;
             render();
         }));
-        root.querySelectorAll('.fc-mode button').forEach(b => b.addEventListener('click', () => {
+        root.querySelectorAll('.fc-mode [data-mode]').forEach(b => b.addEventListener('click', () => {
             state.mode = b.dataset.mode;
+            render();
+        }));
+        root.querySelectorAll('[data-station]').forEach(b => b.addEventListener('click', () => {
+            state.station = b.dataset.station;
             render();
         }));
     }
 
     // ---------- รอบการดึงข้อมูล ----------
-    async function refreshHistory(force) {
-        if (!API.enabled || !MODEL) { state.historyState = 'off'; return; }
-        const cached = !force && readCache(FORECAST_CONFIG.historyCacheKey, FORECAST_CONFIG.refreshMinutes);
-        if (cached) { state.history = cached; state.historyState = 'ok'; rebuildForecast(); render(); return; }
+    async function refreshForecast() {
+        if (!API.enabled || typeof API.forecast !== 'function') { state.forecastState = 'off'; return; }
         try {
-            state.history = await loadHistory();
-            state.historyState = 'ok';
-            writeCache(FORECAST_CONFIG.historyCacheKey, state.history);
+            const fc = await API.forecast();
+            if (fc && fc.devices.length) { state.forecast = fc; state.forecastState = 'ok'; }
+            else { state.forecast = null; state.forecastState = 'nodata'; }
         } catch (err) {
-            console.warn('[forecast] history:', err.message || err);
-            state.historyState = state.history ? 'ok' : 'fail';
+            console.warn('[forecast] /api/forecast:', err.message || err);
+            // เรียกไม่ได้ → ไม่คำนวณเอง (จะได้ไม่มีตัวเลขสองชุด) แต่คงผลรอบก่อนไว้ถ้ามี
+            if (!state.forecast) state.forecastState = 'fail';
         }
-        rebuildForecast();
         render();
     }
 
     async function refreshLatest() {
         if (!API.enabled) { state.latestState = 'off'; return; }
         try {
-            const list = await API.latest();
-            const fresh = list.filter(r => r.time && Date.now() - r.time.getTime() < (API.staleMs || 600000));
-            // ไม่มีค่าใหม่ใน 10 นาที แต่ API ยังส่งค่าเก่ามา → ใช้ค่าเก่าพร้อมบอกเวลาที่วัด
-            const use = fresh.length ? fresh : list.filter(r => r.time);
-            if (use.length) {
-                const pick = k => avg(use.map(r => r[k]));
-                state.latest = {
-                    pm25: pick('pm25'), pm10: pick('pm10'), pm1: pick('pm1'),
-                    temperature: pick('temperature'), humidity: pick('humidity'), lux: pick('lux'),
-                    time: Math.max(...use.map(r => r.time.getTime())),
-                    online: new Set(fresh.map(r => r.nodeId)).size,
-                    stale: !fresh.length,
-                };
-                state.latestState = fresh.length ? 'ok' : 'stale';
-            } else {
-                state.latest = null;
-                state.latestState = 'empty';
-            }
+            state.latest = await API.latest();
+            state.latestState = state.latest.length ? 'ok' : 'empty';
         } catch (err) {
-            console.warn('[forecast] latest:', err.message || err);
-            state.latest = null;
+            console.warn('[forecast] /api/latest:', err.message || err);
+            state.latest = [];
             state.latestState = 'fail';
         }
-        rebuildForecast();
         render();
     }
 
-    function refreshAll(force) {
+    function refreshAll() {
         refreshLatest();
-        refreshHistory(force);
+        refreshForecast();
     }
 
     render();
-    refreshAll(false);
-    setInterval(() => refreshHistory(true), FORECAST_CONFIG.refreshMinutes * 60000);
+    refreshAll();
+    setInterval(refreshForecast, FORECAST_CONFIG.forecastMinutes * 60000);
     setInterval(refreshLatest, FORECAST_CONFIG.latestSeconds * 1000);
     // นาฬิกาและชั่วโมงปัจจุบัน
     setInterval(() => { if (state.selected === 0) render(); }, 60000);
