@@ -110,8 +110,8 @@
         <span><i style="background:#22d3ee"></i>ดีมาก</span>
         <span><i style="background:#10b981"></i>ดี</span>
         <span><i style="background:#eab308"></i>ปานกลาง</span>
-        <span><i style="background:#f97316"></i>เริ่มมีผลกระทบ</span>
-        <span><i style="background:#f43f5e"></i>มีผลต่อสุขภาพ</span>`;
+        <span><i style="background:#f97316"></i>เริ่มมีผลกระทบต่อสุขภาพ</span>
+        <span><i style="background:#f43f5e"></i>มีผลกระทบต่อสุขภาพ</span>`;
     map.appendChild(legend);
 
     // ---------- เลือกจุดแล้วเลื่อนแผนที่ไม่ให้หมุดถูกแผงรายละเอียด (ด้านขวา) บัง ----------

@@ -195,8 +195,8 @@ function getAQILevel(pm25) {
     if (pm25 <= 15.0) return { class: 'very-good', text: 'ดีมาก', color: '#22d3ee' };
     if (pm25 <= 25.0) return { class: 'good', text: 'ดี', color: '#10b981' };
     if (pm25 <= 37.5) return { class: 'moderate', text: 'ปานกลาง', color: '#eab308' };
-    if (pm25 <= 75.0) return { class: 'unhealthy-sg', text: 'เริ่มมีผลกระทบ', color: '#f97316' };
-    return { class: 'unhealthy', text: 'มีผลต่อสุขภาพ', color: '#f43f5e' };
+    if (pm25 <= 75.0) return { class: 'unhealthy-sg', text: 'เริ่มมีผลกระทบต่อสุขภาพ', color: '#f97316' };
+    return { class: 'unhealthy', text: 'มีผลกระทบต่อสุขภาพ', color: '#f43f5e' };
 }
 
 // ===== Health Advice (เกณฑ์ กรมควบคุมมลพิษ 2566) =====
@@ -205,8 +205,8 @@ function getHealthAdvice(pm25) {
     if (pm25 <= 15.0) return { text: 'อากาศดีมาก', sub: 'ทำกิจกรรมกลางแจ้งได้ตามปกติ', class: 'very-good' };
     if (pm25 <= 25.0) return { text: 'อากาศดี', sub: 'ทำกิจกรรมกลางแจ้งได้ตามปกติ', class: 'good' };
     if (pm25 <= 37.5) return { text: 'ปานกลาง', sub: 'ผู้ที่มีโรคประจำตัวควรลดกิจกรรมกลางแจ้ง', class: 'moderate' };
-    if (pm25 <= 75.0) return { text: 'เริ่มมีผลกระทบ', sub: 'ควรสวมหน้ากาก ลดกิจกรรมกลางแจ้ง', class: 'unhealthy-sg' };
-    return { text: 'มีผลต่อสุขภาพ', sub: 'งดกิจกรรมกลางแจ้ง สวมหน้ากาก N95', class: 'unhealthy' };
+    if (pm25 <= 75.0) return { text: 'เริ่มมีผลกระทบต่อสุขภาพ', sub: 'ควรสวมหน้ากาก ลดกิจกรรมกลางแจ้ง', class: 'unhealthy-sg' };
+    return { text: 'มีผลกระทบต่อสุขภาพ', sub: 'งดกิจกรรมกลางแจ้ง สวมหน้ากาก N95', class: 'unhealthy' };
 }
 
 function getHealthFaceIcon(level) {
@@ -512,13 +512,12 @@ function updateDetailPanel(node) {
     dom.detailHumBar.style.width = hum !== null ? Math.min(hum, 100) + '%' : '0%';
     dom.detailHumStatus.textContent = getHumStatus(hum);
 
-    // PM1.0 / PM10 / ความสว่าง (มีเฉพาะข้อมูลจาก Aerolink API)
+    // PM1.0 / PM10 (มีเฉพาะข้อมูลจาก Aerolink API) — ไม่มีเซนเซอร์แสง (BH1750) แล้ว
     const extra = document.getElementById('detailExtra');
     if (extra) {
         const items = [
             ['pm1', 'PM1.0', 'μg/m³', 1],
             ['pm10', 'PM10', 'μg/m³', 1],
-            ['lux', 'ความสว่าง', 'lux', 0],
         ];
         const hasAny = items.some(([k]) => node.data[k] !== null && node.data[k] !== undefined);
         extra.hidden = !hasAny;
@@ -1716,7 +1715,7 @@ async function exportCSV() {
     const fmt = (v, digits) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? '' : Number(v).toFixed(digits);
     const header = [
         'datetime_bangkok', 'timestamp_utc', 'device_id', 'location',
-        'pm1_0_ugm3', 'pm2_5_ugm3', 'pm10_ugm3', 'temperature_c', 'humidity_pct', 'lux', 'aqi_level',
+        'pm1_0_ugm3', 'pm2_5_ugm3', 'pm10_ugm3', 'temperature_c', 'humidity_pct', 'aqi_level',
     ];
     const lines = [header.join(',')];
     rows.forEach(row => {
@@ -1729,7 +1728,7 @@ async function exportCSV() {
             (API.deviceIdFor && API.deviceIdFor(row.nodeId)) || row.nodeId,
             node ? node.name : 'ไม่ทราบตำแหน่ง',
             fmt(row.pm1, 1), fmt(pm25, 1), fmt(row.pm10, 1),
-            fmt(row.temperature, 1), fmt(row.humidity, 1), fmt(row.lux, 0),
+            fmt(row.temperature, 1), fmt(row.humidity, 1),
             Number.isFinite(pm25) ? getAQILevel(pm25).text : '',
         ].map(csvEscape).join(','));
     });

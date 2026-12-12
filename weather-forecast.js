@@ -1,6 +1,6 @@
 // ===== PKRU Air Quality — พยากรณ์อากาศและฝุ่น PM2.5 หน้าแรก =====
 // ข้อมูลทั้งหมดจากเซิร์ฟเวอร์ Aerolink (ชุดเดียวกับ Discord และ Grafana) — เว็บไม่คำนวณพยากรณ์เอง
-//   - ค่าปัจจุบัน (/api/latest): ค่าเฉลี่ย 15 นาทีล่าสุดต่ออาคาร (PM2.5, PM10, PM1.0, อุณหภูมิ, ความชื้น, ความสว่าง)
+//   - ค่าปัจจุบัน (/api/latest): ค่าเฉลี่ย 15 นาทีล่าสุดต่ออาคาร (PM2.5, PM10, PM1.0, อุณหภูมิ, ความชื้น) — ไม่มีเซนเซอร์แสง (BH1750)
 //   - พยากรณ์ (/api/forecast): โมเดล Prophet ล่วงหน้า 5 วัน (PM2.5, อุณหภูมิ, ความชื้น) รันใหม่ทุกชั่วโมง
 //       hourly = รายชั่วโมง + ช่วงความเชื่อมั่น 80% (แถบจาง) · daily = สรุปรายวันตามเวลาไทย
 //   - "เฉลี่ยทุกจุด" = ค่าเฉลี่ยของทุกอาคารในชั่วโมงเดียวกัน · เลือกอาคารเดียวได้ (ตรงกับตัวเลขรายอาคารใน Discord)
@@ -34,7 +34,7 @@
             sub: 'ค่าเฉลี่ย 15 นาทีจากเครื่องวัดของ มรภ.ภูเก็ต พร้อมพยากรณ์ PM2.5 อุณหภูมิ และความชื้นล่วงหน้า 5 วัน',
             today: 'วันนี้', hourly: 'พยากรณ์รายชั่วโมง', hourlyDay: 'พยากรณ์ทั้งวัน', station: 'จุดตรวจวัด', allStations: 'เฉลี่ยทุกจุด',
             feels: 'รู้สึกเหมือน', humidity: 'ความชื้น', humAvg: 'ความชื้นเฉลี่ย', temp: 'อุณหภูมิ', tempRange: 'อุณหภูมิ สูง/ต่ำ',
-            pm10: 'PM10', pm1: 'PM1.0', lux: 'ความสว่าง', online: 'ออนไลน์', updated: 'อัปเดต',
+            pm10: 'PM10', pm1: 'PM1.0', nextHour: 'ชั่วโมงหน้า', online: 'ออนไลน์', updated: 'อัปเดต',
             heatMax: 'รู้สึกร้อนสุด', pmMax: 'PM2.5 สูงสุด', pmMin: 'PM2.5 ต่ำสุด', over: 'เกินเกณฑ์ 37.5', hoursUnit: 'ชม.',
             avgDay: 'ค่าพยากรณ์เฉลี่ยทั้งวัน', peakAt: 'เวลา',
             now: 'ตอนนี้', sensor: 'เฉลี่ย 15 นาที', noLive: 'ไม่มีข้อมูล', forecastChip: 'ค่าพยากรณ์',
@@ -51,7 +51,7 @@
             mNoStation: 'ยังไม่มีผลพยากรณ์ของจุดนี้',
             sources: 'ข้อมูลทั้งหมดจากเครื่องวัด มรภ.ภูเก็ต ผ่าน Aerolink API — ตัวเลขชุดเดียวกับ Discord และ Grafana',
             days: ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัส', 'ศุกร์', 'เสาร์'],
-            levels: ['ดีมาก', 'ดี', 'ปานกลาง', 'เริ่มมีผลกระทบ', 'มีผลต่อสุขภาพ'],
+            levels: ['ดีมาก', 'ดี', 'ปานกลาง', 'เริ่มมีผลกระทบต่อสุขภาพ', 'มีผลกระทบต่อสุขภาพ'],  // ชื่อเดียวกับ pm2_5_level ของ API
             advice: ['ทำกิจกรรมกลางแจ้งได้ตามปกติ', 'ทำกิจกรรมกลางแจ้งได้ตามปกติ', 'ผู้มีโรคประจำตัวควรระวัง', 'ควรสวมหน้ากากอนามัย', 'งดกิจกรรมกลางแจ้ง ปิดหน้าต่าง'],
         },
         en: {
@@ -59,7 +59,7 @@
             sub: '15-minute averages from the PKRU monitors with a 5-day PM2.5, temperature and humidity forecast',
             today: 'Today', hourly: 'Hourly forecast', hourlyDay: 'Forecast for the day', station: 'Station', allStations: 'All stations',
             feels: 'Feels like', humidity: 'Humidity', humAvg: 'Avg. humidity', temp: 'Temperature', tempRange: 'High / low',
-            pm10: 'PM10', pm1: 'PM1.0', lux: 'Light', online: 'Online', updated: 'Updated',
+            pm10: 'PM10', pm1: 'PM1.0', nextHour: 'Next hour', online: 'Online', updated: 'Updated',
             heatMax: 'Hottest feel', pmMax: 'Peak PM2.5', pmMin: 'Lowest PM2.5', over: 'Above 37.5', hoursUnit: 'h',
             avgDay: 'Forecast daily average', peakAt: 'at',
             now: 'Now', sensor: '15-min average', noLive: 'No data', forecastChip: 'Forecast',
@@ -93,7 +93,7 @@
         humidity: '<path d="M12 3s-6 7-6 11a6 6 0 0 0 12 0c0-4-6-11-6-11z"/>',
         pm10: '<circle cx="7" cy="8" r="2"/><circle cx="16" cy="7" r="2.5"/><circle cx="9" cy="16" r="2.5"/><circle cx="17" cy="16" r="1.5"/>',
         pm1: '<circle cx="8" cy="9" r="1.2"/><circle cx="15" cy="7" r="1.5"/><circle cx="11" cy="15" r="1.5"/><circle cx="17" cy="15" r="1"/><circle cx="6" cy="16" r="1"/>',
-        lux: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>',
+        clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
         online: '<path d="M5 12.5a10 10 0 0 1 14 0M8 15.5a6 6 0 0 1 8 0"/><circle cx="12" cy="18.5" r="1.2"/>',
         heat: '<path d="M10 4a2 2 0 1 1 4 0v10a4 4 0 1 1-4 0z"/><path d="M18 5c1 1.2 1 2.8 0 4M20.5 3.5c1.8 2 1.8 5 0 7"/>',
         up: '<path d="M4 17l5-5 4 4 7-8"/><path d="M15 8h5v5"/>',
@@ -157,10 +157,6 @@
         }
         return (hi - 32) * 5 / 9;
     }
-    function luxText(v) {
-        if (!num(v)) return '--';
-        return v >= 10000 ? `${(v / 1000).toFixed(0)}k lux` : `${Math.round(v).toLocaleString('en-US')} lux`;
-    }
 
     // ---------- สถานะ ----------
     const state = {
@@ -191,7 +187,7 @@
         const times = rows.map(r => (r.time ? r.time.getTime() : null)).filter(num);
         return {
             pm25: pick('pm25'), pm10: pick('pm10'), pm1: pick('pm1'),
-            temperature: pick('temperature'), humidity: pick('humidity'), lux: pick('lux'),
+            temperature: pick('temperature'), humidity: pick('humidity'),
             time: times.length ? Math.max(...times) : null,
             online: new Set(rows.map(r => r.nodeId)).size,
         };
@@ -439,7 +435,9 @@
                 tile('humidity', t('humidity'), C && num(C.humidity) ? `${Math.round(C.humidity)}%` : '--'),
                 tile('pm10', t('pm10'), C && num(C.pm10) ? `${r1(C.pm10)} µg/m³` : '--'),
                 tile('pm1', t('pm1'), C && num(C.pm1) ? `${r1(C.pm1)} µg/m³` : '--'),
-                tile('lux', t('lux'), C ? luxText(C.lux) : '--'),
+                // PM2.5 พยากรณ์ชั่วโมงถัดไป (จาก /api/forecast)
+                (() => { const nx = valueAt(series, 'pm25', floorHour(Date.now()) + HOUR);
+                    return tile('clock', t('nextHour'), nx ? `PM2.5 ${r1(nx.v)}` : '--', nx ? hourLabel(bkkIso(floorHour(Date.now()) + HOUR)) : ''); })(),
                 tile('online', t('online'), `${C ? C.online : 0}/${total}`, C && num(C.time) ? `${t('updated')} ${whenLabel(C.time)}` : ''),
             ];
         } else {

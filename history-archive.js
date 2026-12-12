@@ -14,7 +14,6 @@
         { key: 'humidity', label: 'ความชื้นสัมพัทธ์', unit: '%RH', color: '#22d3ee', digits: 1 },
         { key: 'pm1', label: 'PM1.0', unit: 'µg/m³', color: '#a78bfa', digits: 1 },
         { key: 'pm10', label: 'PM10', unit: 'µg/m³', color: '#f472b6', digits: 1 },
-        { key: 'lux', label: 'ความสว่าง', unit: 'lux', color: '#facc15', digits: 0 },
     ];
     const API = window.PKRU_API || { enabled: false };
     const HOUR = 3600000, DAY = 24 * HOUR;
